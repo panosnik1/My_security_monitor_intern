@@ -1,6 +1,6 @@
 # EV Loader - Security Monitoring System
 
-A full-stack web application for SSL/TLS certificate monitoring and web security analysis. Enter one or more domains, and the system automatically discovers their subdomains, checks certificate validity, analyzes security headers, scans open ports, and produces a per-domain security score with a full breakdown.
+A full-stack web application for SSL/TLS certificate monitoring, web security analysis, and API penetration testing. Enter one or more domains and the system automatically discovers their subdomains, checks certificate validity, analyzes security headers, scans open ports, and produces a per-domain security score with a full breakdown. Operators can also run an automated unprotected-endpoint scan against any target API, based on the OWASP API Security Top 10 (API2:2023 Broken Authentication).
 
 ---
 
@@ -137,7 +137,10 @@ A table showing for each scanned domain:
 
 **System Health Bar** — a progress bar at the top showing the average security score across all scanned domains (0–100%). Color is red below 50%, orange below 85%, green at 85% and above.
 
-Below it, a table shows each domain with its **Security Score** (0–100). Click any row to open the **Deep Dive modal** for that domain.
+Below it, a table shows each domain with its **Security Score** (0–100). Each row has two actions:
+
+- **Click the row** to open the Deep Dive modal for that domain.
+- **Click the red PEN TEST button** on the row to immediately launch the API pen test scanner against that subdomain. The scanner pre-fills the target URL so no manual input is needed.
 
 ---
 
@@ -160,6 +163,73 @@ Clicking a row in the Security Controller tab opens a detailed per-domain popup.
 | CAA Records | The actual CAA record values if present |
 | Open Ports | Ports found open during the scan (see list below) |
 | Security Score | A visual bar showing the 0–100 score for this domain |
+
+---
+
+## API Penetration Test Scanner
+
+Based on **OWASP API Security Top 10 — API2:2023 Broken Authentication**. The scanner probes a target base URL with a wordlist of common API paths, sending plain HTTP requests with no Authorization header. Any endpoint that responds HTTP 200 OK (instead of 401 Unauthorized or 403 Forbidden) is flagged as a critical vulnerability.
+
+> **For authorized use only.** Only test systems you own or have explicit written permission to assess.
+
+### How to launch
+
+There are two ways to open the pen test dialog:
+
+| Method | How |
+|--------|-----|
+| **From the header** | Click the red **PEN TEST** button next to the SCAN button. Type the target base URL and click **RUN TEST**. |
+| **From a Security Controller row** | Click the red **PEN TEST** button at the end of any scanned subdomain row. The target URL is pre-filled automatically — the warning dialog appears and you click **START SCAN** to confirm. |
+
+### Dialog flow
+
+1. A warning banner reminds you to only scan authorized targets.
+2. The target URL is shown (pre-filled from the row, or manually entered).
+3. Click **START SCAN** / **RUN TEST** to begin. An animated scan beam plays while the probe is running.
+4. Results appear in the same dialog.
+
+### Results display
+
+| Outcome | Display |
+|---------|---------|
+| No vulnerabilities found | Green confirmation: "ALL ENDPOINTS RETURNED 401/403" |
+| Vulnerabilities found | Summary cards (Probed / Vulnerable / Duration) followed by a red findings table |
+
+Each finding in the table shows:
+
+| Column | Meaning |
+|--------|---------|
+| Path | The API path that was probed (e.g. `/api/v1/users`) |
+| Status | HTTP response code — always 200 OK for a critical finding |
+| Content-Type | Response content type (e.g. `application/json`) |
+| Resp. Time | Round-trip time in milliseconds |
+| Finding | Human-readable description of the vulnerability |
+
+### Wordlist categories
+
+The scanner probes 75 paths grouped into these categories:
+
+| Category | Examples |
+|----------|---------|
+| Core versioned API paths | `/api/v1/users`, `/api/v1/admin`, `/api/v2/config` |
+| Unversioned API paths | `/api/admin`, `/api/keys`, `/api/debug` |
+| Admin panels | `/admin`, `/admin/users`, `/admin/dashboard` |
+| Common resource roots | `/users`, `/accounts`, `/settings` |
+| Auth-adjacent endpoints | `/auth/users`, `/auth/tokens`, `/auth/keys` |
+| Sensitive file exposure | `/.env`, `/.git/config`, `/swagger.json`, `/openapi.json` |
+| Short versioned roots | `/v1/users`, `/v2/admin` |
+| Internal namespaces | `/internal/config`, `/private/users`, `/management/config` |
+| Spring Boot Actuator | `/actuator`, `/actuator/env`, `/actuator/beans` |
+| Health and debug surfaces | `/health`, `/healthz`, `/metrics`, `/debug/vars` |
+| GraphQL | `/graphql`, `/graphiql`, `/api/graphql` |
+| CMS / legacy | `/wp-admin`, `/wp-json/wp/v2/users` |
+
+### Backend behavior
+
+- Runs up to **20 concurrent workers** (capped to avoid overwhelming the target).
+- **Redirects are not followed** — a 301/302 is not a finding.
+- **Loopback and RFC-1918 addresses are blocked** on the backend to prevent server-side request forgery.
+- All blocking I/O runs in a thread pool via `asyncio.to_thread()` so the FastAPI event loop stays responsive.
 
 ---
 
@@ -248,3 +318,6 @@ The compiled static output is placed in `frontend/dist/`. You can serve it with 
 - If you change the backend port from 8000, update the fetch URL in `frontend/src/App.jsx` inside the `scanDomains` function.
 - The CORS policy in `main.py` allows requests only from `http://localhost:5173`. If you deploy the frontend to a different origin, update the `allow_origins` list in `main.py` accordingly.
 - Subdomain discovery depends on third-party public APIs. Results vary by domain and may be rate-limited for very frequent scans.
+- The API pen test scanner only flags HTTP 200 responses. Endpoints behind rate limiting or WAFs that return 200 with an error body may produce false positives — always verify findings manually.
+- The pen test wordlist and concurrency settings (20 workers, 5 s timeout per request) are defined in `backend/main.py` under `API_PENTEST_WORDLIST` and `_run_pentest_scan()`. Adjust them to suit your assessment scope.
+- If you change the backend port from 8000, also update the `fetch` URLs in `frontend/src/App.jsx` inside both `scanDomains` and `runPentest`.
