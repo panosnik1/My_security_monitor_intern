@@ -12,14 +12,18 @@
 import ssl
 import socket
 import html
+import time
+import ipaddress
 import asyncio
 import dns.resolver
 from datetime import datetime
+from urllib.parse import urlparse
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from concurrent.futures import ThreadPoolExecutor
 import requests
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 app = FastAPI()
 
@@ -39,6 +43,24 @@ def escape_js_str(value):
     # Two-step: backslash first (order matters), then single-quote, then html.escape
     # to neutralise any remaining HTML-special characters in the attribute context.
     return html.escape(str(value).replace("\\", "\\\\").replace("'", "\\'"), quote=True)
+
+
+def _pentest_btn(site: str) -> str:
+    """
+    Return the HTML for the per-row PEN TEST button injected into the Security
+    Controller table. stopPropagation() prevents the row's openSecurityModal()
+    onclick from firing at the same time.
+    """
+    escaped = escape_js_str(site)
+    return (
+        f"<td style='text-align:right;padding:6px 14px;border-bottom:1px solid #1c1c2c;'>"
+        f"<button onclick=\"event.stopPropagation();openPentestForDomain('{escaped}')\" "
+        f"style='background:transparent;border:1px solid #ff3447;color:#ff3447;"
+        f"padding:3px 10px;font-size:0.65em;font-family:Rajdhani,sans-serif;"
+        f"font-weight:700;letter-spacing:0.12em;cursor:pointer;border-radius:2px;' "
+        f"onmouseover=\"this.style.background='rgba(255,52,71,0.12)'\" "
+        f"onmouseout=\"this.style.background='transparent'\">PEN TEST</button></td>"
+    )
 
 
 # ── Liveness check ────────────────────────────────────────────────────────────
@@ -503,7 +525,9 @@ async def dashboard_web(domains: str, skip_discovery: bool = False):
             security_table_rows.append(
                 f"<tr onclick=\"openSecurityModal('{escape_js_str(site)}', 'SSL Error', 'N/A', "
                 f"'N/A', 'N/A', 'N/A', 'N/A', 'N/A', 0, 'Unknown', 'N/A', 'N/A', 'N/A', 'N/A')\" style=\"cursor: pointer;\">"
-                f"<td>{site_h}</td><td>SSL Error</td><td>0</td></tr>"
+                f"<td>{site_h}</td><td>SSL Error</td><td>0</td>"
+                + _pentest_btn(site) +
+                f"</tr>"
             )
             continue
 
@@ -578,7 +602,9 @@ async def dashboard_web(domains: str, skip_discovery: bool = False):
             f"'{escape_js_str(x_frame)}', '{escape_js_str(x_content)}', '{escape_js_str(ports_text)}', "
             f"{secure_score}, '{escape_js_str(chain_text)}', '{escape_js_str(str(chain_depth))}', "
             f"'{escape_js_str(dnssec_text)}', '{escape_js_str(caa_text)}', '{escape_js_str(caa_records_text)}')\" style=\"cursor: pointer;\">"
-            f"<td>{site_h}</td><td>{expiry_h}</td><td>{secure_score}</td></tr>"
+            f"<td>{site_h}</td><td>{expiry_h}</td><td>{secure_score}</td>"
+            + _pentest_btn(site) +
+            f"</tr>"
         )
 
         # Bucket the domain into the correct expiry category.
@@ -615,3 +641,179 @@ async def dashboard_web(domains: str, skip_discovery: bool = False):
         "expiring_list_html":  "".join(expiring_list_rows),
         "active_list_html":    "".join(active_list_rows),
     })
+
+
+# ── API Pen Test — Unprotected Endpoint Scanner ───────────────────────────────
+# OWASP API Security Top 10 — API2:2023 Broken Authentication.
+# Probes a standard wordlist of common API paths without any Authorization
+# header. Any endpoint that responds HTTP 200 (instead of 401/403) is a
+# critical finding: the resource is publicly accessible without credentials.
+#
+# FOR AUTHORIZED USE ONLY. Only test systems you own or have explicit
+# written permission to assess.
+
+API_PENTEST_WORDLIST = [
+    # ── Core versioned API paths ──────────────────────────────────────────────
+    "/api/v1/users", "/api/v1/user", "/api/v1/admin", "/api/v1/config",
+    "/api/v1/settings", "/api/v1/profile", "/api/v1/account",
+    "/api/v1/accounts", "/api/v1/keys", "/api/v1/tokens",
+    "/api/v1/secrets", "/api/v1/credentials", "/api/v1/password",
+    "/api/v1/passwords", "/api/v1/logs", "/api/v1/health",
+    "/api/v1/metrics", "/api/v1/debug", "/api/v1/status",
+    "/api/v1/info", "/api/v1/version", "/api/v1/export",
+    "/api/v2/users", "/api/v2/admin", "/api/v2/config",
+    "/api/v2/settings", "/api/v2/profile", "/api/v2/accounts",
+    # ── Unversioned API paths ─────────────────────────────────────────────────
+    "/api/admin", "/api/users", "/api/config",
+    "/api/settings", "/api/keys", "/api/tokens",
+    "/api/logs", "/api/debug", "/api/status",
+    # ── Admin panels ──────────────────────────────────────────────────────────
+    "/admin", "/admin/users", "/admin/config", "/admin/settings",
+    "/admin/api", "/admin/dashboard", "/admin/login",
+    # ── Common resource roots ─────────────────────────────────────────────────
+    "/users", "/user", "/accounts", "/account",
+    "/config", "/configuration", "/settings",
+    # ── Auth-adjacent endpoints ───────────────────────────────────────────────
+    "/auth/users", "/auth/tokens", "/auth/keys", "/auth/profile",
+    # ── Sensitive file exposure ───────────────────────────────────────────────
+    "/.env", "/.git/config", "/config.json", "/settings.json",
+    "/swagger.json", "/openapi.json", "/api-docs", "/swagger-ui.html",
+    # ── Short versioned roots ─────────────────────────────────────────────────
+    "/v1/users", "/v1/admin", "/v1/config",
+    "/v2/users", "/v2/admin",
+    # ── Internal / private namespaces ─────────────────────────────────────────
+    "/internal/users", "/internal/config", "/internal/admin",
+    "/private/users", "/private/config",
+    "/management/users", "/management/config",
+    # ── Spring Boot Actuator (common Java API stack) ───────────────────────────
+    "/actuator", "/actuator/env", "/actuator/health", "/actuator/beans",
+    # ── Health / observability probes ─────────────────────────────────────────
+    "/metrics", "/health", "/healthz", "/readyz", "/livez",
+    # ── Debug surfaces ────────────────────────────────────────────────────────
+    "/debug", "/debug/vars",
+    # ── GraphQL ───────────────────────────────────────────────────────────────
+    "/graphql", "/graphiql", "/api/graphql",
+    # ── CMS / legacy ─────────────────────────────────────────────────────────
+    "/wp-admin", "/wp-json/wp/v2/users",
+]
+
+
+class PentestRequest(BaseModel):
+    target_url: str
+
+
+def _is_safe_target(url: str) -> bool:
+    """
+    Reject loopback and RFC-1918 addresses to prevent server-side request
+    forgery. Hostnames are passed through (DNS resolution is not performed
+    here); only raw IP literals are blocked.
+    """
+    try:
+        host = urlparse(url).hostname
+        if not host:
+            return False
+        if host.lower() == "localhost":
+            return False
+        try:
+            addr = ipaddress.ip_address(host)
+            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved:
+                return False
+        except ValueError:
+            pass  # hostname string — not a raw IP, allow through
+        return True
+    except Exception:
+        return False
+
+
+def _probe_endpoint(args: tuple) -> dict | None:
+    """
+    Send a single unauthenticated GET to base_url + path and return a
+    structured finding if the server responds HTTP 200.
+
+    Redirects are not followed: a 301/302 away from the path is not a
+    vulnerability. Connection errors and timeouts are silently swallowed
+    so one unresponsive host does not stall the whole scan.
+    """
+    base_url, path = args
+    full_url = base_url.rstrip("/") + path
+    try:
+        t0 = time.time()
+        resp = requests.get(
+            full_url,
+            timeout=5,
+            allow_redirects=False,
+            headers={
+                "User-Agent": "EVLoader-SecurityScanner/1.0 (Authorized Penetration Test)",
+                "Accept":     "application/json, text/html, */*",
+            },
+        )
+        elapsed_ms = int((time.time() - t0) * 1000)
+        if resp.status_code == 200:
+            content_type = resp.headers.get("Content-Type", "unknown").split(";")[0].strip()
+            print(f"[!] CRITICAL — unprotected endpoint: {full_url}")
+            return {
+                "path":            path,
+                "full_url":        full_url,
+                "status_code":     resp.status_code,
+                "content_type":    content_type,
+                "response_time_ms": elapsed_ms,
+                "severity":        "CRITICAL",
+                "finding":         "Endpoint accessible without authentication (HTTP 200 OK)",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _run_pentest_scan(target_url: str) -> dict:
+    """
+    Drive the full wordlist scan concurrently (20 workers) and collect all
+    findings. Workers are capped at 20 to avoid overwhelming the target with
+    a sudden burst of connections that could look like a DoS.
+    """
+    t_start = time.time()
+    args_list = [(target_url, path) for path in API_PENTEST_WORDLIST]
+    vulnerabilities = []
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        for finding in executor.map(_probe_endpoint, args_list):
+            if finding is not None:
+                vulnerabilities.append(finding)
+    return {
+        "target":                 target_url,
+        "vulnerabilities":        sorted(vulnerabilities, key=lambda x: x["path"]),
+        "total_probed":           len(API_PENTEST_WORDLIST),
+        "total_vulnerable":       len(vulnerabilities),
+        "scan_duration_seconds":  round(time.time() - t_start, 2),
+    }
+
+
+@app.post("/api-pentest")
+async def run_api_pentest(body: PentestRequest):
+    """
+    POST /api-pentest
+    Body: { "target_url": "https://api.example.com" }
+
+    Probes the standard OWASP-derived wordlist against target_url without
+    any Authorization header. Each path that returns HTTP 200 is logged as a
+    critical vulnerability (the expected responses are 401 Unauthorized or
+    403 Forbidden).
+
+    All blocking I/O is offloaded via asyncio.to_thread() so the event loop
+    remains responsive during the scan.
+
+    FOR AUTHORIZED USE ONLY. Only test systems you own or have explicit
+    written permission to assess.
+    """
+    target = body.target_url.strip()
+    if not target.startswith(("http://", "https://")):
+        return JSONResponse(
+            {"error": "target_url must begin with http:// or https://"},
+            status_code=400,
+        )
+    if not _is_safe_target(target):
+        return JSONResponse(
+            {"error": "target_url must point to a public, non-loopback host"},
+            status_code=400,
+        )
+    result = await asyncio.to_thread(_run_pentest_scan, target)
+    return JSONResponse(result)

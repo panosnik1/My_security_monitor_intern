@@ -25,6 +25,7 @@ import CloseIcon from "@mui/icons-material/Close"
 import AddIcon from "@mui/icons-material/Add"
 import SearchIcon from "@mui/icons-material/Search"
 import RefreshIcon from "@mui/icons-material/Refresh"
+import BugReportIcon from "@mui/icons-material/BugReport"
 
 // ── Color design tokens ───────────────────────────────────────────────────────
 // Centralised palette: every color used in the UI lives here so restyling
@@ -196,6 +197,15 @@ export default function App() {
   // When true the scan skips subdomain discovery and only checks entered domains.
   const [quickScan,        setQuickScan]        = useState(false)
 
+  // ── API Pen Test scanner state ──────────────────────────────────────────────
+  const [pentestOpen,        setPentestOpen]        = useState(false)
+  const [pentestTarget,      setPentestTarget]      = useState("")
+  const [pentestTargetError, setPentestTargetError] = useState(null)
+  const [pentestLoading,     setPentestLoading]     = useState(false)
+  const [pentestResults,     setPentestResults]     = useState(null)
+  // True when the dialog was opened by clicking a row button (target pre-filled).
+  const [pentestPreFilled,   setPentestPreFilled]   = useState(false)
+
   // All result fields from the /scan API response, initialised to safe defaults
   // so the dashboard renders without crashing before the first scan completes.
   const [data, setData] = useState({
@@ -240,6 +250,34 @@ export default function App() {
     } catch (err) { setError(err.message); setLoading(false) }
   }
 
+  // ── API Pen Test trigger ─────────────────────────────────────────────────────
+  // Sends a POST to /api-pentest with the target URL entered in the dialog.
+  // Probes the OWASP-derived wordlist without authorization headers; any HTTP
+  // 200 response is a critical finding returned to the results state.
+
+  const runPentest = async () => {
+    const url = pentestTarget.trim()
+    if (!url) { setPentestTargetError("Enter a target URL"); return }
+    if (!/^https?:\/\/.+/.test(url)) { setPentestTargetError("URL must start with http:// or https://"); return }
+    setPentestTargetError(null)
+    setPentestLoading(true)
+    setPentestResults(null)
+    try {
+      const res = await fetch("http://localhost:8000/api-pentest", {
+        method:  "POST",
+        headers: { "Content-Type": "application/json" },
+        body:    JSON.stringify({ target_url: url }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || `Server error: ${res.status}`)
+      setPentestResults(json)
+    } catch (err) {
+      setPentestTargetError(err.message)
+    } finally {
+      setPentestLoading(false)
+    }
+  }
+
   // ── Modal bridge ────────────────────────────────────────────────────────────
   // The backend injects raw HTML into table bodies including onclick attributes
   // that call window.openSecurityModal(). This function is the React handler
@@ -258,6 +296,22 @@ export default function App() {
     window.openSecurityModal = openSecurityModal
     return () => { delete window.openSecurityModal }
   }, [openSecurityModal])
+
+  // Bridge for the per-row PEN TEST buttons injected by the backend into the
+  // Security Controller table. Receives the bare domain, pre-fills the target
+  // URL, and opens the dialog in "pre-filled" mode (no URL input needed).
+  const openPentestForDomain = useCallback((domain) => {
+    setPentestTarget(`https://${domain}`)
+    setPentestPreFilled(true)
+    setPentestResults(null)
+    setPentestTargetError(null)
+    setPentestOpen(true)
+  }, [])
+
+  useEffect(() => {
+    window.openPentestForDomain = openPentestForDomain
+    return () => { delete window.openPentestForDomain }
+  }, [openPentestForDomain])
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -353,6 +407,15 @@ export default function App() {
                     "&.Mui-disabled": { borderColor: C.border2, color: C.text3 } }}>
                   SCAN
                 </Button>
+                <Tooltip title="Probe a target API for unprotected endpoints (OWASP API2: Broken Authentication). Authorized use only." placement="bottom" arrow>
+                  <Button variant="outlined"
+                    startIcon={<BugReportIcon />}
+                    onClick={() => { setPentestOpen(true); setPentestResults(null); setPentestTarget(""); setPentestTargetError(null); setPentestPreFilled(false) }}
+                    sx={{ borderColor: C.red, color: C.red, mt: "2px", fontSize: "0.78em",
+                      "&:hover": { borderColor: C.red, bgcolor: `${C.red}12` } }}>
+                    PEN TEST
+                  </Button>
+                </Tooltip>
                 {domainsList.length > 0 && (
                   <Chip label={`${domainsList.length} queued`} size="small"
                     sx={{ ...MONO, bgcolor: `${C.amber}12`, color: C.amber,
@@ -623,8 +686,8 @@ export default function App() {
                         <Table>
                           <TableHead>
                             <TableRow>
-                              {["Domain", "Expiry Date", "Security Score"].map(h => (
-                                <TableCell key={h} sx={thSx}>{h}</TableCell>
+                              {["Domain", "Expiry Date", "Security Score", ""].map(h => (
+                                <TableCell key={h} sx={{ ...thSx, ...(h === "" && { width: 110, textAlign: "right" }) }}>{h}</TableCell>
                               ))}
                             </TableRow>
                           </TableHead>
@@ -711,6 +774,228 @@ export default function App() {
                 </Box>
               </>
             )}
+          </DialogContent>
+        </Dialog>
+
+        {/* ── API Pen Test modal ──────────────────────────────────────────────── */}
+        {/* Triggered by the PEN TEST button in the header. The operator enters a
+            target base URL; the backend probes the OWASP wordlist without any
+            Authorization header and returns every path that responded HTTP 200. */}
+        <Dialog
+          open={pentestOpen}
+          onClose={() => !pentestLoading && setPentestOpen(false)}
+          maxWidth="md"
+          fullWidth
+          PaperProps={{ sx: { bgcolor: C.surf2, border: `1px solid ${C.red}40`, borderRadius: 1 } }}
+        >
+          <DialogTitle sx={{ ...RAJA, color: C.red, borderBottom: `1px solid ${C.border}`, py: 1.5, px: 3, fontSize: "0.95em", letterSpacing: "0.15em" }}>
+            API PEN TEST
+            <Box component="span" sx={{ ...RAJA, color: C.text3, ml: 1.5, fontWeight: 500, fontSize: "0.85em" }}>
+              / UNPROTECTED ENDPOINT SCANNER
+            </Box>
+            <IconButton
+              aria-label="Close pen test dialog"
+              onClick={() => !pentestLoading && setPentestOpen(false)}
+              sx={{ position: "absolute", right: 8, top: 8, color: C.text2, "&:hover": { color: C.text } }}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </DialogTitle>
+
+          <DialogContent sx={{ px: 3, pt: 2.5, pb: 3 }}>
+
+            {/* Authorized-use warning */}
+            <Box sx={{ mb: 2.5, p: 1.5, bgcolor: `${C.red}0c`, border: `1px solid ${C.red}30`, borderRadius: 1 }}>
+              <Typography sx={{ ...MONO, color: `${C.red}cc`, fontSize: "0.7em", lineHeight: 1.8 }}>
+                WARNING: Use only on systems you own or have explicit written authorization to test.
+                Unauthorized scanning may be illegal. Based on OWASP API Security Top 10 — API2:2023 Broken Authentication.
+              </Typography>
+            </Box>
+
+            {/* Pre-filled mode: target comes from a row button click — no typing needed */}
+            {pentestPreFilled ? (
+              <>
+                <Box sx={{ mb: 2, p: 1.5, bgcolor: C.surf3, border: `1px solid ${C.border2}`, borderRadius: 1 }}>
+                  <Typography sx={{ ...RAJA, color: C.text3, fontSize: "0.6em", letterSpacing: "0.18em", mb: 0.5 }}>
+                    TARGET
+                  </Typography>
+                  <Typography sx={{ ...MONO, color: C.amber, fontSize: "0.88em", wordBreak: "break-all" }}>
+                    {pentestTarget}
+                  </Typography>
+                </Box>
+                {/* Only show START SCAN while results are not yet loaded */}
+                {!pentestResults && (
+                  <Button
+                    variant="contained"
+                    fullWidth
+                    onClick={runPentest}
+                    disabled={pentestLoading}
+                    sx={{
+                      mb: 2.5, bgcolor: C.red, color: "#fff",
+                      fontSize: "0.82em", letterSpacing: "0.18em", py: 1.2,
+                      "&:hover": { bgcolor: "#e01020" },
+                      "&.Mui-disabled": { bgcolor: `${C.red}25`, color: `${C.red}50` },
+                    }}
+                  >
+                    START SCAN
+                  </Button>
+                )}
+              </>
+            ) : (
+              /* Manual mode: operator types the target URL */
+              <Box sx={{ display: "flex", gap: 1.5, alignItems: "flex-start", mb: 2.5 }}>
+                <TextField
+                  value={pentestTarget}
+                  onChange={e => { setPentestTarget(e.target.value); setPentestTargetError(null) }}
+                  onKeyDown={e => e.key === "Enter" && !pentestLoading && runPentest()}
+                  placeholder="https://api.example.com"
+                  size="small"
+                  fullWidth
+                  disabled={pentestLoading}
+                  error={Boolean(pentestTargetError)}
+                  helperText={pentestTargetError || " "}
+                  slotProps={{ htmlInput: { "aria-label": "Target URL for pen test" } }}
+                  sx={{
+                    "& .MuiOutlinedInput-root": {
+                      ...MONO, color: C.text, fontSize: "0.85em",
+                      "& fieldset":             { borderColor: pentestTargetError ? C.red : C.border2 },
+                      "&:hover fieldset":       { borderColor: pentestTargetError ? C.red : C.amber },
+                      "&.Mui-focused fieldset": { borderColor: pentestTargetError ? C.red : C.amber },
+                    },
+                    "& input::placeholder":      { color: C.text3, opacity: 1 },
+                    "& .MuiFormHelperText-root": { ...MONO, color: C.red, mt: 0.4, fontSize: "0.68em" },
+                  }}
+                />
+                <Button
+                  variant="contained"
+                  onClick={runPentest}
+                  disabled={pentestLoading}
+                  sx={{
+                    bgcolor: C.red, color: "#fff", mt: "2px", flexShrink: 0,
+                    fontSize: "0.78em", letterSpacing: "0.12em", whiteSpace: "nowrap",
+                    "&:hover": { bgcolor: "#e01020" },
+                    "&.Mui-disabled": { bgcolor: `${C.red}25`, color: `${C.red}50` },
+                  }}
+                >
+                  RUN TEST
+                </Button>
+              </Box>
+            )}
+
+            {/* Loading beam */}
+            {pentestLoading && (
+              <Box sx={{ textAlign: "center", py: 4 }}>
+                <Box sx={{ position: "relative", width: "100%", height: 3, bgcolor: C.surf3, overflow: "hidden", mb: 3, borderRadius: 0 }}>
+                  <Box sx={{
+                    position: "absolute", top: 0, bottom: 0, width: "40%",
+                    background: `linear-gradient(90deg, transparent, ${C.red}, transparent)`,
+                    animation: `${scanBeam} 2s ease-in-out infinite`,
+                  }} />
+                </Box>
+                <Typography sx={{ ...RAJA, color: C.red, letterSpacing: "0.3em", fontSize: "0.9em" }}>
+                  SCANNING ENDPOINTS
+                  <Box component="span" sx={{ "&::after": { content: '"."', animation: `${dotsAnim} 1.5s steps(3, end) infinite` } }} />
+                </Typography>
+                <Typography sx={{ ...MONO, color: C.text3, fontSize: "0.68em", mt: 0.8 }}>
+                  Probing unauthenticated API endpoint wordlist against {pentestTarget}
+                </Typography>
+              </Box>
+            )}
+
+            {/* Results panel */}
+            {pentestResults && !pentestLoading && (
+              <>
+                {/* Summary stat cards */}
+                <Box sx={{ display: "flex", gap: 1.5, mb: 2.5, flexWrap: "wrap" }}>
+                  {[
+                    { label: "ENDPOINTS PROBED",  value: pentestResults.total_probed,           color: C.text2  },
+                    { label: "VULNERABLE",         value: pentestResults.total_vulnerable,        color: pentestResults.total_vulnerable > 0 ? C.red : C.green },
+                    { label: "SCAN DURATION",      value: `${pentestResults.scan_duration_seconds}s`, color: C.amber  },
+                  ].map(({ label, value, color }) => (
+                    <Box key={label} sx={{ flex: 1, minWidth: 120, textAlign: "center", p: 1.5,
+                      bgcolor: C.surf3, border: `1px solid ${C.border}`, borderRadius: 1 }}>
+                      <Typography sx={{ ...RAJA, color: C.text3, fontSize: "0.58em", letterSpacing: "0.18em", mb: 0.4 }}>
+                        {label}
+                      </Typography>
+                      <Typography sx={{ ...MONO, color, fontSize: "1.8em", fontWeight: 700, lineHeight: 1 }}>
+                        {value}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
+
+                {/* No vulnerabilities — green confirmation */}
+                {pentestResults.total_vulnerable === 0 && (
+                  <Box sx={{ textAlign: "center", py: 3, bgcolor: C.greenBg,
+                    border: `1px solid ${C.green}30`, borderRadius: 1 }}>
+                    <Typography sx={{ ...RAJA, color: C.green, letterSpacing: "0.2em", fontSize: "0.82em" }}>
+                      ALL ENDPOINTS RETURNED 401 / 403
+                    </Typography>
+                    <Typography sx={{ ...MONO, color: C.text3, fontSize: "0.7em", mt: 0.6 }}>
+                      No unprotected endpoints detected on {pentestResults.target}
+                    </Typography>
+                  </Box>
+                )}
+
+                {/* Vulnerability findings table */}
+                {pentestResults.total_vulnerable > 0 && (
+                  <>
+                    <Box sx={{ mb: 1.5, display: "flex", alignItems: "center", gap: 1 }}>
+                      <Box sx={{
+                        width: 7, height: 7, borderRadius: "50%",
+                        bgcolor: C.red, boxShadow: `0 0 8px ${C.red}`,
+                        animation: `${blinkDot} 1.8s ease-in-out infinite`,
+                      }} />
+                      <Typography sx={{ ...RAJA, color: C.red, fontSize: "0.72em", letterSpacing: "0.2em" }}>
+                        CRITICAL VULNERABILITIES DETECTED — ENDPOINTS RESPOND 200 WITHOUT AUTHENTICATION
+                      </Typography>
+                    </Box>
+
+                    <TableContainer component={Paper} sx={{
+                      bgcolor: C.surf3, border: `1px solid ${C.red}35`, borderRadius: 1,
+                      maxHeight: 340, overflow: "auto",
+                    }}>
+                      <Table size="small" stickyHeader>
+                        <TableHead>
+                          <TableRow>
+                            {["Path", "Status", "Content-Type", "Resp. Time", "Finding"].map(h => (
+                              <TableCell key={h} sx={{ ...thSx, color: C.red, bgcolor: C.surf3 }}>{h}</TableCell>
+                            ))}
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {pentestResults.vulnerabilities.map((v, i) => (
+                            <TableRow key={i}>
+                              <TableCell sx={{ ...MONO, color: C.text, fontSize: "0.78em",
+                                borderBottom: `1px solid ${C.border}`, py: 1, px: 2 }}>
+                                {v.path}
+                              </TableCell>
+                              <TableCell sx={{ ...MONO, color: C.red, fontWeight: 700, fontSize: "0.78em",
+                                borderBottom: `1px solid ${C.border}`, py: 1, px: 2 }}>
+                                {v.status_code} OK
+                              </TableCell>
+                              <TableCell sx={{ ...MONO, color: C.text2, fontSize: "0.75em",
+                                borderBottom: `1px solid ${C.border}`, py: 1, px: 2 }}>
+                                {v.content_type}
+                              </TableCell>
+                              <TableCell sx={{ ...MONO, color: C.amber, fontSize: "0.75em",
+                                borderBottom: `1px solid ${C.border}`, py: 1, px: 2 }}>
+                                {v.response_time_ms}ms
+                              </TableCell>
+                              <TableCell sx={{ ...MONO, color: `${C.red}cc`, fontSize: "0.7em",
+                                borderBottom: `1px solid ${C.border}`, py: 1, px: 2 }}>
+                                {v.finding}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </>
+                )}
+              </>
+            )}
+
           </DialogContent>
         </Dialog>
 
