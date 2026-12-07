@@ -1,4 +1,5 @@
-# EV Loader - Security Monitoring System
+# Security Monitoring System
+# developed for EVloader during my Cybersecurity internship
 
 A full-stack web application for SSL/TLS certificate monitoring, web security analysis, and API penetration testing. Enter one or more domains and the system automatically discovers their subdomains, checks certificate validity, analyzes security headers, scans open ports, and produces a per-domain security score with a full breakdown. Operators can also run an automated unprotected-endpoint scan against any target API, based on the OWASP API Security Top 10 (API2:2023 Broken Authentication).
 
@@ -91,7 +92,7 @@ Both the backend and frontend must be running at the same time.
 
 ### Step 1 — Add domains
 
-Type a domain (e.g. `evloader.com`) in the input field and press **Enter** or click **ADD**. Repeat for every domain you want to monitor. Each domain appears as a removable chip. A counter chip shows how many domains are queued. You can remove individual domains by clicking the X on their chip, or clear everything with **Clear all**.
+Type a domain (e.g. `example.com`) in the input field and press **Enter** or click **ADD**. Repeat for every domain you want to monitor. Each domain appears as a removable chip. A counter chip shows how many domains are queued. You can remove individual domains by clicking the X on their chip, or clear everything with **Clear all**.
 
 ### Step 2 — Choose scan mode
 
