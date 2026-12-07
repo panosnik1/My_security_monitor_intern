@@ -1,5 +1,5 @@
 # Security Monitoring System
-# developed for EVloader during my Cybersecurity internship
+## developed for EVloader during my Cybersecurity internship
 
 A full-stack web application for SSL/TLS certificate monitoring, web security analysis, and API penetration testing. Enter one or more domains and the system automatically discovers their subdomains, checks certificate validity, analyzes security headers, scans open ports, and produces a per-domain security score with a full breakdown. Operators can also run an automated unprotected-endpoint scan against any target API, based on the OWASP API Security Top 10 (API2:2023 Broken Authentication).
 
